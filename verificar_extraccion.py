@@ -25,6 +25,7 @@ def test_normalizacion_codigos():
         ("0034000080113", "034000080113", 12),  # 13 digitos con 2 ceros -> 12
         ("0041419420072", "041419420072", 12),  # 13 digitos con 2 ceros -> 12
         ("0192568960008", "192568960008", 12),  # 13 digitos con 1 cero -> 12
+        ("0686464131117", "686464131117", 12),  # 13 digitos con 1 cero -> 12 (ODC fila multilinea)
     ]
     
     fallos = 0

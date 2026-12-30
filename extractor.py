@@ -172,6 +172,84 @@ def normalizar_codigo_barra(codigo_raw):
         return codigo.zfill(12), 12, "12_digitos_relleno"
 
 
+def agrupar_bloques_por_fila(bloques):
+    """
+    Une bloques de texto que pertenecen a una misma fila horizontal de tabla
+    pero fueron fragmentados por PyMuPDF (ej. descripciones de 3+ líneas).
+    """
+    text_blocks = [
+        b for b in bloques
+        if (len(b) < 7 or b[6] == 0) and str(b[4]).strip()
+    ]
+    if len(text_blocks) <= 1:
+        return list(bloques)
+
+    text_blocks.sort(key=lambda b: (round(float(b[1]), 1), (float(b[1]) + float(b[3])) / 2.0, float(b[0])))
+
+    def _rows_can_merge(y0_a, y1_a, blks_a, y0_b, y1_b, blks_b):
+        h_a = max(0.1, y1_a - y0_a)
+        h_b = max(0.1, y1_b - y0_b)
+        y_overlap = min(y1_a, y1_b) - max(y0_a, y0_b)
+        if y_overlap < min(h_a, h_b) * 0.55:
+            return False
+        for fa in blks_a:
+            for fb in blks_b:
+                if (min(float(fa[2]), float(fb[2])) - max(float(fa[0]), float(fb[0]))) > 4.0:
+                    return False
+        return True
+
+    filas = []
+    for b in text_blocks:
+        x0, y0, x1, y1 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        placed = False
+        for fila in filas:
+            if _rows_can_merge(fila["y0"], fila["y1"], fila["blocks"], y0, y1, [b]):
+                fila["blocks"].append(b)
+                fila["y0"] = min(fila["y0"], y0)
+                fila["y1"] = max(fila["y1"], y1)
+                placed = True
+                break
+        if not placed:
+            filas.append({"y0": y0, "y1": y1, "blocks": [b]})
+
+    # Convergencia: por si un bloque intermedio más alto une dos bloques laterales de la misma fila
+    merged_any = True
+    while merged_any:
+        merged_any = False
+        i = 0
+        while i < len(filas):
+            j = i + 1
+            while j < len(filas):
+                fi, fj = filas[i], filas[j]
+                if _rows_can_merge(fi["y0"], fi["y1"], fi["blocks"], fj["y0"], fj["y1"], fj["blocks"]):
+                    fi["blocks"].extend(fj["blocks"])
+                    fi["y0"] = min(fi["y0"], fj["y0"])
+                    fi["y1"] = max(fi["y1"], fj["y1"])
+                    del filas[j]
+                    merged_any = True
+                else:
+                    j += 1
+            i += 1
+
+    filas.sort(key=lambda f: (round(f["y0"], 1), float(f["blocks"][0][0])))
+
+    resultado = []
+    for fila in filas:
+        blks = sorted(fila["blocks"], key=lambda item: float(item[0]))
+        if len(blks) == 1:
+            resultado.append(blks[0])
+        else:
+            x0 = min(float(item[0]) for item in blks)
+            y0 = min(float(item[1]) for item in blks)
+            x1 = max(float(item[2]) for item in blks)
+            y1 = max(float(item[3]) for item in blks)
+            texto_unido = "\n".join(str(item[4]).rstrip("\n") for item in blks) + "\n"
+            b_no = blks[0][5] if len(blks[0]) > 5 else 0
+            b_type = blks[0][6] if len(blks[0]) > 6 else 0
+            resultado.append((x0, y0, x1, y1, texto_unido, b_no, b_type))
+    return resultado
+
+
 def parsear_bloque_producto(texto_bloque):
     """
     Parsea el bloque de texto correspondiente a una fila de producto en la factura.
@@ -180,8 +258,14 @@ def parsear_bloque_producto(texto_bloque):
     2. Formato Reportes de Facturas de Consignación (FTC) de Sigo (10 valores al final).
     """
     lineas = [linea.strip() for linea in texto_bloque.split('\n') if linea.strip()]
-    if len(lineas) < 6 or not re.match(r'^\d+$', lineas[0]):
+    if len(lineas) < 6:
         return None
+    if not re.match(r'^\d+$', lineas[0]):
+        m_inline = re.match(r'^(\d{8,14})\s+(.+)$', lineas[0])
+        if m_inline:
+            lineas = [m_inline.group(1), m_inline.group(2).strip()] + lineas[1:]
+        else:
+            return None
     
     codigo_raw = lineas[0]
     
@@ -207,6 +291,8 @@ def parsear_bloque_producto(texto_bloque):
                     prefix = prefix[:-1]
                 
                 descripcion = " ".join(prefix).strip().replace("\ufffd", "'")
+                if not descripcion and len(codigo_raw) < 7:
+                    return None
                 costo_ud_bs = parsear_monto_ve(lineas[m0 + 2])
                 costo_ud_usd = parsear_monto_ve(lineas[m0 + 3])
                 total_bs = parsear_monto_ve(lineas[m0 + 4])
@@ -244,6 +330,8 @@ def parsear_bloque_producto(texto_bloque):
         return None
         
     descripcion = " ".join(lineas[1:idx_cant]).replace("\ufffd", "'")
+    if not descripcion and len(codigo_raw) < 7:
+        return None
     valores = lineas[idx_cant:]
     
     if len(valores) < 10:
@@ -679,7 +767,7 @@ def extraer_orden_compra_grupo_abreu(doc, ruta_pdf):
     # Extraer productos en todas las páginas
     productos = []
     for page in doc:
-        for b in page.get_text("blocks"):
+        for b in agrupar_bloques_por_fila(page.get_text("blocks")):
             lines = [l.strip() for l in b[4].splitlines() if l.strip()]
             if len(lines) < 5:
                 continue
@@ -875,7 +963,7 @@ def extraer_factura_pdf(ruta_pdf):
     # Extraer todos los productos en todas las páginas
     productos = []
     for num_pagina, pagina in enumerate(doc):
-        bloques = pagina.get_text("blocks")
+        bloques = agrupar_bloques_por_fila(pagina.get_text("blocks"))
         for bloque in bloques:
             texto = bloque[4]
             # Identificar si es bloque de producto

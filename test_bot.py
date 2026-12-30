@@ -668,6 +668,57 @@ def test_sigo_odc_bs_usd_extraction():
     print("-> Pruebas de ODC Sigo (Bs./$) completadas al 100%.\n")
 
 
+def test_sigo_odc_multiline_split_block_0686464131117():
+    print("--- 14. Probando Unión de Filas Multilínea Fragmentadas en Sigo ODC (0686464131117) ---")
+    import extractor
+
+    norm, length, _ = extractor.normalizar_codigo_barra("0686464131117")
+    assert (norm, length) == ("686464131117", 12), f"Normalización incorrecta: {norm} (len={length})"
+
+    left_blk = (
+        16.2, 614.1, 193.3, 638.5,
+        "0686464131117\nDISPENSADOR DE CARAMELO \nKIDSMANIA DUBBLE BUBBLE \nORIGINAL 40G.\n",
+        29, 0
+    )
+    right_blk = (
+        259.8, 618.2, 589.0, 634.5,
+        "1117\n12.00\n1.00\n12.00\n3.028,01 Bs.\n3,19 $\n3.028,01 Bs.\n3,19 $\n36.336,14 Bs.\n38,28 $\n",
+        30, 0
+    )
+    merged = extractor.agrupar_bloques_por_fila([right_blk, left_blk])
+    assert len(merged) == 1, f"Se esperaba 1 fila unida, se obtuvieron {len(merged)}"
+
+    prod = extractor.parsear_bloque_producto(merged[0][4])
+    assert prod is not None, "Debe parsear correctamente la fila multilínea unida"
+    assert prod["codigo_barra"] == "686464131117", f"Código incorrecto: {prod['codigo_barra']}"
+    assert prod["codigo_barra_original"] == "0686464131117"
+    assert prod["descripcion"] == "DISPENSADOR DE CARAMELO KIDSMANIA DUBBLE BUBBLE ORIGINAL 40G."
+    assert prod["cantidad"] == 12
+    assert prod["costo_unitario_usd"] == 3.19
+    assert prod["total_usd"] == 38.28
+    print(" [OK] Bloques fragmentados unidos correctamente: 0686464131117 -> 686464131117.")
+
+    # Guard defensivo: un fragmento huérfano con solo ref. proveedor corta (1117) y sin descripción debe ignorarse
+    orphan_prod = extractor.parsear_bloque_producto(right_blk[4])
+    assert orphan_prod is None, f"No debe aceptar fragmento huérfano sin descripción: {orphan_prod}"
+    print(" [OK] Guardia defensiva verificada: fragmento huérfano '1117' rechazado.")
+
+    for fname in ("ODC- COSTAZUL 28-12-2026.pdf", "ODC- THE KIDS WORLD SAMBIL 28-12-2026.pdf"):
+        pdf_path = Path(r"C:\Program Files\Facturador Saint\facturas_pdf") / fname
+        if pdf_path.exists():
+            data = extractor.extraer_factura_pdf(str(pdf_path))
+            cods = [p["codigo_barra"] for p in data["productos"]]
+            assert "00001117" not in cods, f"No debe existir 00001117 en {fname}"
+            match = [p for p in data["productos"] if p["codigo_barra"] == "686464131117"]
+            assert len(match) == 1, f"Falta código 686464131117 en {fname}"
+            assert match[0]["descripcion"] == "DISPENSADOR DE CARAMELO KIDSMANIA DUBBLE BUBBLE ORIGINAL 40G."
+            assert match[0]["cantidad"] == 12
+            assert match[0]["costo_unitario_usd"] == 3.19
+            print(f" [OK] Archivo real '{fname}': 686464131117 extraído con descripción completa ({len(data['productos'])} ítems).")
+
+    print("-> Pruebas de filas multilínea fragmentadas (0686464131117) completadas al 100%.\n")
+
+
 if __name__ == "__main__":
     test_json_files()
     test_engine_config_and_dryrun()
@@ -682,4 +733,5 @@ if __name__ == "__main__":
     test_grupo_abreu_ocis_extraction()
     test_codigo_bloqueado_02206705()
     test_sigo_odc_bs_usd_extraction()
+    test_sigo_odc_multiline_split_block_0686464131117()
     print("=== TODAS LAS PRUEBAS COMPLETADAS EXITOSAMENTE ===")
